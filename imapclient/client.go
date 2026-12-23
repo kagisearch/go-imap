@@ -419,6 +419,28 @@ func (c *Client) Close() error {
 	return nil
 }
 
+// acceptsUTF8 is like acceptsUTF8Locked, but waits for the server capabilities
+// if they aren't known yet.
+func (c *Client) acceptsUTF8() bool {
+	c.Caps()
+
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.acceptsUTF8Locked()
+}
+
+// acceptsUTF8Locked reports whether the server accepts UTF-8 in quoted strings
+// and mailbox names. A server advertising both IMAP4rev1 and IMAP4rev2 only
+// does so once the client has enabled IMAP4rev2 (RFC 9051 appendix A).
+//
+// The caller must hold c.mutex.
+func (c *Client) acceptsUTF8Locked() bool {
+	if c.enabled.Has(imap.CapIMAP4rev2) || c.enabled.Has(imap.CapUTF8Accept) {
+		return true
+	}
+	return c.caps.Has(imap.CapIMAP4rev2) && !c.caps.Has(imap.CapIMAP4rev1)
+}
+
 // beginCommand starts sending a command to the server.
 //
 // The command name and a space are written.
@@ -439,7 +461,7 @@ func (c *Client) beginCommand(name string, cmd command) *commandEncoder {
 	}
 
 	c.pendingCmds = append(c.pendingCmds, cmd)
-	quotedUTF8 := c.caps.Has(imap.CapIMAP4rev2) || c.enabled.Has(imap.CapUTF8Accept)
+	quotedUTF8 := c.acceptsUTF8Locked()
 	literalMinus := c.caps.Has(imap.CapLiteralMinus)
 	literalPlus := c.caps.Has(imap.CapLiteralPlus)
 
