@@ -430,15 +430,36 @@ func (c *Client) acceptsUTF8() bool {
 }
 
 // acceptsUTF8Locked reports whether the server accepts UTF-8 in quoted strings
-// and mailbox names. A server advertising both IMAP4rev1 and IMAP4rev2 only
-// does so once the client has enabled IMAP4rev2 (RFC 9051 appendix A).
+// and mailbox names.
 //
 // The caller must hold c.mutex.
 func (c *Client) acceptsUTF8Locked() bool {
-	if c.enabled.Has(imap.CapIMAP4rev2) || c.enabled.Has(imap.CapUTF8Accept) {
+	return c.isIMAP4rev2Locked() || c.enabled.Has(imap.CapUTF8Accept)
+}
+
+// isIMAP4rev2Locked reports whether the server behaves as an IMAP4rev2 server.
+// A server advertising both IMAP4rev1 and IMAP4rev2 only does so once the
+// client has enabled IMAP4rev2 (RFC 9051 appendix A).
+//
+// The caller must hold c.mutex.
+func (c *Client) isIMAP4rev2Locked() bool {
+	if c.enabled.Has(imap.CapIMAP4rev2) {
 		return true
 	}
 	return c.caps.Has(imap.CapIMAP4rev2) && !c.caps.Has(imap.CapIMAP4rev1)
+}
+
+// acceptsLiteralMinusLocked reports whether the server accepts short
+// non-synchronizing literals.
+//
+// The caller must hold c.mutex.
+func (c *Client) acceptsLiteralMinusLocked() bool {
+	// CapSet.Has reports LITERAL- for any server advertising IMAP4rev2, even
+	// one which still behaves as an IMAP4rev1 server
+	if _, ok := c.caps[imap.CapLiteralMinus]; ok {
+		return true
+	}
+	return c.caps.Has(imap.CapLiteralPlus) || c.isIMAP4rev2Locked()
 }
 
 // beginCommand starts sending a command to the server.
@@ -462,7 +483,7 @@ func (c *Client) beginCommand(name string, cmd command) *commandEncoder {
 
 	c.pendingCmds = append(c.pendingCmds, cmd)
 	quotedUTF8 := c.acceptsUTF8Locked()
-	literalMinus := c.caps.Has(imap.CapLiteralMinus)
+	literalMinus := c.acceptsLiteralMinusLocked()
 	literalPlus := c.caps.Has(imap.CapLiteralPlus)
 
 	c.mutex.Unlock()
@@ -1180,7 +1201,7 @@ func (ce *commandEncoder) flush() {
 func (ce *commandEncoder) Literal(size int64) io.WriteCloser {
 	var contReq *imapwire.ContinuationRequest
 	ce.client.mutex.Lock()
-	hasCapLiteralMinus := ce.client.caps.Has(imap.CapLiteralMinus)
+	hasCapLiteralMinus := ce.client.acceptsLiteralMinusLocked()
 	ce.client.mutex.Unlock()
 	if size > 4096 || !hasCapLiteralMinus {
 		contReq = ce.client.registerContReq(ce.cmd)
